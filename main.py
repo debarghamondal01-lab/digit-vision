@@ -1,6 +1,13 @@
 # main.py
 # Digit Vision — FastAPI backend for handwritten digit recognition
 
+# ---------- Suppress TensorFlow info/warnings ----------
+import os
+os.environ['TF_CPP_MIN_LOG_LEVEL'] = '3'
+os.environ['TF_ENABLE_ONEDNN_OPTS'] = '0'
+os.environ['ABSL_LOGGING_LEVEL'] = 'error'
+os.environ['PYTHONWARNINGS'] = 'ignore'
+
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -8,10 +15,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 import base64
 import io
+import warnings
+warnings.filterwarnings('ignore')
 
 import numpy as np
 from PIL import Image
 import tensorflow as tf
+
+tf.get_logger().setLevel('ERROR')
 
 # ---------- App Setup ----------
 app = FastAPI(title="Digit Vision API", version="1.0.0")
