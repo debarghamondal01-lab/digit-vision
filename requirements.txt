@@ -1,6 +1,5 @@
-fastapi
-uvicorn[standard]
-tensorflow==2.21.0
-pillow
-numpy
-pydantic
+fastapi==0.115.6
+uvicorn==0.34.0
+pydantic==2.10.6
+pillow==11.1.0
+numpy==2.2.2

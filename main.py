@@ -1,51 +1,151 @@
-"""Digit Vision: Hardened FastAPI backend for handwritten digit recognition."""
-
 import base64
 import io
+import json
 import os
 import re
 import time
-import warnings
 from collections import defaultdict, deque
-
-os.environ["TF_CPP_MIN_LOG_LEVEL"] = "3"
-os.environ["TF_ENABLE_ONEDNN_OPTS"] = "0"
-os.environ["ABSL_LOGGING_LEVEL"] = "error"
-os.environ["PYTHONWARNINGS"] = "ignore"
-warnings.filterwarnings("ignore")
+from typing import Dict, List, Optional
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
-from pydantic import BaseModel, Field
-import tensorflow as tf
+from PIL import Image, ImageOps
+from pydantic import BaseModel, EmailStr, Field
 
-tf.get_logger().setLevel("ERROR")
-Image.MAX_IMAGE_PIXELS = 4_000_000
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+WEIGHTS_PATH = os.path.join(BASE_DIR, "assets", "cnn_weights.json")
 
 ALLOWED_ORIGINS = [
-    o.strip()
-    for o in os.getenv("ALLOWED_ORIGINS", "http://127.0.0.1:8000,http://localhost:8000").split(",")
-    if o.strip()
+    "https://digit-vision-five.vercel.app",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
 ]
-RATE_LIMITS: dict[str, deque[float]] = defaultdict(deque)
-EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]{2,}$")
 
-app = FastAPI(title="Digit Vision API", version="2.0.0", docs_url=None, redoc_url=None)
+RATE_LIMIT_WINDOW_SEC = 60
+RATE_LIMIT_MAX_REQUESTS = 45
+RATE_BUCKETS: Dict[str, deque] = defaultdict(deque)
+
+
+def _decode_weights() -> List[dict]:
+    if not os.path.exists(WEIGHTS_PATH):
+        raise FileNotFoundError(f"Missing weights file: {WEIGHTS_PATH}")
+    with open(WEIGHTS_PATH, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    decoded = []
+    for item in raw.get("layers", []):
+        arrs = []
+        for w in item.get("weights", []):
+            buf = base64.b64decode(w["data"])
+            arrs.append(np.frombuffer(buf, dtype=np.float32).reshape(w["shape"]))
+        decoded.append({"class_name": item["class_name"], "weights": arrs})
+    return decoded
+
+
+def _conv2d_valid(x: np.ndarray, kernel: np.ndarray, bias: np.ndarray) -> np.ndarray:
+    # x: (N, H, W, C_in), kernel: (kH, kW, C_in, C_out), bias: (C_out,)
+    n, h, w, c_in = x.shape
+    kh, kw, _, c_out = kernel.shape
+    out_h = h - kh + 1
+    out_w = w - kw + 1
+    windows = np.lib.stride_tricks.sliding_window_view(x, (kh, kw), axis=(1, 2))
+    # windows shape: (N, out_h, out_w, C_in, kh, kw)
+    out = np.einsum("nhwick,hwco->nhwo", windows, kernel, optimize=True) + bias
+    return np.maximum(0.0, out)
+
+
+def _maxpool2d(x: np.ndarray, pool_size: int = 2, stride: int = 2) -> np.ndarray:
+    n, h, w, c = x.shape
+    out_h = (h - pool_size) // stride + 1
+    out_w = (w - pool_size) // stride + 1
+    trimmed = x[:, : out_h * stride, : out_w * stride, :]
+    reshaped = trimmed.reshape(n, out_h, stride, out_w, stride, c)
+    return reshaped.max(axis=(2, 4))
+
+
+def _softmax(logits: np.ndarray) -> np.ndarray:
+    shifted = logits - np.max(logits, axis=-1, keepdims=True)
+    exps = np.exp(shifted)
+    return exps / np.sum(exps, axis=-1, keepdims=True)
+
+
+def _predict_cnn(tensor_4d: np.ndarray, layers: List[dict]) -> np.ndarray:
+    cur = tensor_4d.astype(np.float32)
+    conv_idx = 0
+    for layer in layers:
+        cls = layer["class_name"]
+        w_list = layer["weights"]
+        if cls == "Conv2D" and len(w_list) >= 2:
+            cur = _conv2d_valid(cur, w_list[0], w_list[1])
+            conv_idx += 1
+        elif cls == "MaxPooling2D":
+            cur = _maxpool2d(cur, pool_size=2, stride=2)
+        elif cls == "Flatten":
+            cur = cur.reshape(cur.shape[0], -1)
+        elif cls == "Dense" and len(w_list) >= 2:
+            z = cur @ w_list[0] + w_list[1]
+            # Last dense layer uses softmax; earlier dense layers use ReLU
+            if layer is layers[-1]:
+                cur = _softmax(z)
+            else:
+                cur = np.maximum(0.0, z)
+    return cur[0]
+
+
+try:
+    LOADED_LAYERS = _decode_weights()
+    MODEL_LOAD_ERROR: Optional[str] = None
+except Exception as exc:
+    LOADED_LAYERS = []
+    MODEL_LOAD_ERROR = str(exc)
+
+app = FastAPI(title="Digit Vision API", docs_url=None, redoc_url=None, openapi_url=None)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type"],
 )
 
 
+class PredictRequest(BaseModel):
+    image: str = Field(..., min_length=32, max_length=2_000_000)
+
+
+class ContactRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    email: EmailStr
+    subject: str = Field(..., min_length=2, max_length=120)
+    message: str = Field(..., min_length=10, max_length=2000)
+    website: Optional[str] = Field(default="", max_length=200)
+    captcha_a: int = Field(..., ge=1, le=20)
+    captcha_b: int = Field(..., ge=1, le=20)
+    captcha_answer: int = Field(..., ge=-50, le=100)
+    elapsed_ms: int = Field(..., ge=0, le=86_400_000)
+
+
+def _client_ip(request: Request) -> str:
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
 @app.middleware("http")
-async def add_security_headers(request: Request, call_next):
+async def security_and_rate_limit(request: Request, call_next):
+    ip = _client_ip(request)
+    now = time.time()
+    bucket = RATE_BUCKETS[ip]
+    while bucket and now - bucket[0] > RATE_LIMIT_WINDOW_SEC:
+        bucket.popleft()
+    if len(bucket) >= RATE_LIMIT_MAX_REQUESTS:
+        return JSONResponse(status_code=429, content={"detail": "Too many requests. Please wait a moment."})
+    bucket.append(now)
+
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -57,140 +157,162 @@ async def add_security_headers(request: Request, call_next):
         "style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data: https://www.google-analytics.com; "
         "connect-src 'self' https://www.google-analytics.com https://region1.google-analytics.com; "
-        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+        "font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
     )
-    if request.url.scheme == "https":
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
-def enforce_rate_limit(request: Request, bucket: str, limit: int, window_sec: int) -> None:
-    ip = request.client.host if request.client else "unknown"
-    q = RATE_LIMITS[f"{bucket}:{ip}"]
-    now = time.monotonic()
-    while q and (now - q[0]) > window_sec:
-        q.popleft()
-    if len(q) >= limit:
-        raise HTTPException(status_code=429, detail="Too many requests. Wait a minute and retry.")
-    q.append(now)
+def _html_file(filename: str) -> FileResponse:
+    path = os.path.join(BASE_DIR, filename)
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Page not found")
+    return FileResponse(path, media_type="text/html; charset=utf-8")
 
 
-app.mount("/assets", StaticFiles(directory="assets"), name="assets")
-model = tf.keras.models.load_model("digit_cnn.h5", compile=False)
+@app.get("/", include_in_schema=False)
+async def home():
+    return _html_file("index.html")
 
 
-class ImageInput(BaseModel):
-    image: str = Field(..., min_length=32, max_length=700_000)
+@app.get("/model", include_in_schema=False)
+async def model_page():
+    return _html_file("model.html")
 
 
-class ContactInput(BaseModel):
-    name: str = Field(..., min_length=2, max_length=80)
-    email: str = Field(..., min_length=5, max_length=120)
-    subject: str = Field(..., min_length=2, max_length=120)
-    message: str = Field(..., min_length=10, max_length=2000)
-    website: str = ""
-    elapsed_ms: int = 0
-    captcha_answer: int
-    captcha_expected: int
+@app.get("/contact", include_in_schema=False)
+async def contact_page():
+    return _html_file("contact.html")
 
 
-def preprocess_image(base64_string: str):
-    if "," in base64_string:
-        header, base64_string = base64_string.split(",", 1)
-        if not header.startswith("data:image/png;base64"):
-            raise HTTPException(status_code=400, detail="Only base64 PNG canvas images are accepted.")
-    try:
-        raw = base64.b64decode(base64_string, validate=True)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid base64 image payload.")
-    if len(raw) > 512_000:
-        raise HTTPException(status_code=413, detail="Image payload exceeds 512 KB limit.")
-    try:
-        with Image.open(io.BytesIO(raw)) as probe:
-            probe.verify()
-        with Image.open(io.BytesIO(raw)) as img:
-            gray = img.convert("L")
-    except Exception:
-        raise HTTPException(status_code=400, detail="Corrupted or unsupported image data.")
+@app.get("/thank-you", include_in_schema=False)
+async def thank_you_page():
+    return _html_file("thank-you.html")
 
-    arr = 255 - np.array(gray)
-    rows = np.any(arr > 40, axis=1)
-    cols = np.any(arr > 40, axis=0)
-    if not rows.any() or not cols.any():
-        return None, None
 
-    y_min, y_max = np.where(rows)[0][[0, -1]]
-    x_min, x_max = np.where(cols)[0][[0, -1]]
-    cropped = arr[y_min : y_max + 1, x_min : x_max + 1]
-    h, w = cropped.shape
-    if h > w:
-        new_h, new_w = 20, max(1, int(round(w * 20 / h)))
+@app.get("/privacy", include_in_schema=False)
+async def privacy_page():
+    return _html_file("privacy.html")
+
+
+@app.get("/terms", include_in_schema=False)
+async def terms_page():
+    return _html_file("terms.html")
+
+
+@app.get("/robots.txt", include_in_schema=False)
+async def robots_txt():
+    return FileResponse(os.path.join(BASE_DIR, "robots.txt"), media_type="text/plain; charset=utf-8")
+
+
+@app.get("/sitemap.xml", include_in_schema=False)
+async def sitemap_xml():
+    return FileResponse(os.path.join(BASE_DIR, "sitemap.xml"), media_type="application/xml; charset=utf-8")
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "model_loaded": bool(LOADED_LAYERS)}
+
+
+def _preprocess_canvas_data_url(data_url: str):
+    match = re.match(r"^data:image/(?:png|jpeg|jpg);base64,([A-Za-z0-9+/=\s]+)$", data_url.strip())
+    if not match:
+        raise ValueError("Invalid image format. Expected a PNG or JPEG data URL.")
+    raw_bytes = base64.b64decode(re.sub(r"\s+", "", match.group(1)), validate=True)
+    if len(raw_bytes) > 1_500_000:
+        raise ValueError("Encoded image exceeds maximum allowed size.")
+
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        img.verify()
+    with Image.open(io.BytesIO(raw_bytes)) as img:
+        gray = img.convert("L")
+
+    inverted = ImageOps.invert(gray)
+    arr = np.asarray(inverted, dtype=np.uint8)
+    mask = arr > 40
+    if not np.any(mask):
+        raise ValueError("No digit stroke detected on the canvas.")
+
+    ys, xs = np.where(mask)
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    cropped = Image.fromarray(arr[y0:y1, x0:x1], mode="L")
+
+    w, h = cropped.size
+    if w >= h:
+        new_w = 20
+        new_h = max(1, int(round(h * (20.0 / w))))
     else:
-        new_w, new_h = 20, max(1, int(round(h * 20 / w)))
+        new_h = 20
+        new_w = max(1, int(round(w * (20.0 / h))))
 
-    digit_arr = np.array(Image.fromarray(cropped).resize((new_w, new_h), Image.Resampling.LANCZOS))
-    padded = np.zeros((28, 28), dtype=np.uint8)
-    y_off, x_off = (28 - new_h) // 2, (28 - new_w) // 2
-    padded[y_off : y_off + new_h, x_off : x_off + new_w] = digit_arr
+    resized = cropped.resize((new_w, new_h), Image.Resampling.BILINEAR)
+    canvas_28 = Image.new("L", (28, 28), color=0)
+    paste_x = (28 - new_w) // 2
+    paste_y = (28 - new_h) // 2
+    canvas_28.paste(resized, (paste_x, paste_y))
+
+    norm_arr = np.asarray(canvas_28, dtype=np.float32) / 255.0
+    tensor_4d = norm_arr.reshape(1, 28, 28, 1)
 
     buf = io.BytesIO()
-    Image.fromarray(padded, mode="L").save(buf, format="PNG")
-    preview = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
-    return (padded.astype(np.float32) / 255.0).reshape(1, 28, 28, 1), preview
+    canvas_28.resize((112, 112), Image.Resampling.NEAREST).save(buf, format="PNG")
+    preview_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    return tensor_4d, f"data:image/png;base64,{preview_b64}"
 
 
 @app.post("/predict")
-def predict(data: ImageInput, request: Request):
-    enforce_rate_limit(request, "predict", limit=30, window_sec=60)
+async def predict(payload: PredictRequest):
+    if not LOADED_LAYERS:
+        raise HTTPException(status_code=503, detail=f"Model weights unavailable: {MODEL_LOAD_ERROR}")
+    try:
+        tensor_4d, preview_url = _preprocess_canvas_data_url(payload.image)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     t0 = time.perf_counter()
-    processed, preview = preprocess_image(data.image)
-    if processed is None:
-        raise HTTPException(status_code=400, detail="Canvas is blank. Draw a digit between 0 and 9.")
-    preds = model.predict(processed, verbose=0)[0]
-    latency_ms = round((time.perf_counter() - t0) * 1000, 1)
-    top_idx = np.argsort(preds)[::-1][:3]
-    top_3 = [{"digit": int(i), "confidence": round(float(preds[i]) * 100, 2)} for i in top_idx]
+    probs = _predict_cnn(tensor_4d, LOADED_LAYERS)
+    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    order = np.argsort(probs)[::-1]
+    top_digit = int(order[0])
+    top_conf = round(float(probs[top_digit]) * 100.0, 2)
+    top_3 = [
+        {"digit": int(idx), "confidence": round(float(probs[idx]) * 100.0, 2)}
+        for idx in order[:3]
+    ]
+
     return {
-        "predicted_digit": int(top_idx[0]),
-        "confidence": round(float(preds[top_idx[0]]) * 100, 2),
+        "predicted_digit": top_digit,
+        "confidence": top_conf,
         "top_3": top_3,
         "latency_ms": latency_ms,
-        "processed_image": preview,
-        "engine": "FastAPI + TensorFlow",
+        "processed_image": preview_url,
+        "engine": "CNN (MNIST Weights)",
     }
 
 
 @app.post("/api/contact")
-def submit_contact(payload: ContactInput, request: Request):
-    enforce_rate_limit(request, "contact", limit=5, window_sec=300)
-    if payload.website.strip():
-        raise HTTPException(status_code=400, detail="Spam check triggered.")
+async def submit_contact(payload: ContactRequest):
+    if payload.website and payload.website.strip():
+        raise HTTPException(status_code=400, detail="Submission rejected.")
     if payload.elapsed_ms < 2500:
-        raise HTTPException(status_code=400, detail="Submission was too fast. Wait a moment and retry.")
-    if payload.captcha_answer != payload.captcha_expected:
-        raise HTTPException(status_code=400, detail="Verification answer is incorrect.")
-    if not EMAIL_RE.match(payload.email.strip()):
-        raise HTTPException(status_code=400, detail="Enter a valid email address.")
-    return {"status": "ok", "redirect": "/thank-you"}
-
-
-PAGE_MAP = {
-    "/": "index.html", "/index.html": "index.html",
-    "/model": "model.html", "/model.html": "model.html",
-    "/contact": "contact.html", "/contact.html": "contact.html",
-    "/thank-you": "thank-you.html", "/thank-you.html": "thank-you.html",
-    "/privacy": "privacy.html", "/privacy.html": "privacy.html",
-    "/terms": "terms.html", "/terms.html": "terms.html",
-    "/robots.txt": "robots.txt", "/sitemap.xml": "sitemap.xml",
-}
-for route_path, target_file in PAGE_MAP.items():
-    def _make(path: str):
-        return lambda: FileResponse(path)
-    app.add_api_route(route_path, _make(target_file), methods=["GET"])
+        raise HTTPException(status_code=400, detail="Please take a moment before submitting.")
+    if payload.captcha_answer != (payload.captcha_a + payload.captcha_b):
+        raise HTTPException(status_code=400, detail="Incorrect spam-check answer.")
+    return {"status": "accepted", "redirect": "/thank-you"}
 
 
 @app.exception_handler(404)
 async def custom_404_handler(request: Request, exc):
-    if request.url.path.startswith("/api/") or request.url.path == "/predict":
-        return JSONResponse(status_code=404, content={"detail": "Endpoint not found."})
-    return FileResponse("404.html", status_code=404)
+    path_404 = os.path.join(BASE_DIR, "404.html")
+    if os.path.exists(path_404):
+        with open(path_404, "r", encoding="utf-8") as f:
+            content = f.read()
+        return Response(content=content, status_code=404, media_type="text/html; charset=utf-8")
+    return JSONResponse(status_code=404, content={"detail": "Not found"})
+
+
+assets_dir = os.path.join(BASE_DIR, "assets")
+if os.path.isdir(assets_dir):
+    app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
