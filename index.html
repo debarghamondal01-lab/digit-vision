@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Digit Vision | Handwritten Digit Classifier (0-9)</title>
+  <meta name="description" content="Draw a handwritten digit (0-9) and classify it using a 225,034-parameter CNN trained on MNIST with a live 3D tensor and layer viewport.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://digit-vision.example.com/">
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Digit Vision">
+  <meta property="og:title" content="Digit Vision | Handwritten Digit Classifier (0-9)">
+  <meta property="og:description" content="Draw a handwritten digit (0-9) and classify it using a 225,034-parameter CNN trained on MNIST with a live 3D tensor and layer viewport.">
+  <meta property="og:url" content="https://digit-vision.example.com/">
+  <meta property="og:image" content="https://digit-vision.example.com/assets/og-preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Digit Vision handwritten digit classifier interface and MNIST CNN metrics">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Digit Vision | Handwritten Digit Classifier (0-9)">
+  <meta name="twitter:description" content="Draw a handwritten digit (0-9) and classify it using a 225,034-parameter CNN trained on MNIST with a live 3D tensor and layer viewport.">
+  <meta name="twitter:image" content="https://digit-vision.example.com/assets/og-preview.png">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/site.js"></script>
+  <script src="/assets/analytics.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="/" class="brand">
+        <img src="/assets/favicon.svg" alt="Digit Vision geometric mark" class="brand-mark" width="24" height="24">
+        <span>Digit Vision</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="/" aria-current="page">Classifier</a>
+        <a href="/model">Model Specs</a>
+        <a href="/contact">Contact</a>
+        <button id="themeToggle" type="button" class="btn btn-sm" aria-label="Toggle color theme"><span class="theme-label">Light Mode</span></button>
+      </nav>
+    </div>
+  </header>
+  <main class="page-main">
+    <section class="page-intro">
+      <h1>Handwritten Digit Classifier (0-9)</h1>
+      <p>Draw a single numeral on the canvas below. FastAPI crops and normalizes your stroke into a 28x28 MNIST tensor, evaluates it with a 2-layer CNN, and updates the live 3D model below. Read the <a href="/model">model specification</a> for exact layer dimensions.</p>
+    </section>
+
+    <section class="metrics-strip" aria-label="Verified model metrics">
+      <div class="metric-box"><span class="metric-label">Validation Accuracy</span><span class="metric-value mono">99.12%</span></div>
+      <div class="metric-box"><span class="metric-label">Training Accuracy</span><span class="metric-value mono">98.38%</span></div>
+      <div class="metric-box"><span class="metric-label">Parameters</span><span class="metric-value mono">225,034</span></div>
+      <div class="metric-box"><span class="metric-label">Dataset Size</span><span class="metric-value mono">70,000 MNIST</span></div>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="panel" aria-label="Drawing canvas">
+        <div class="panel-title"><span>Input Canvas</span><span class="mono">280x280 px</span></div>
+        <div class="canvas-frame"><canvas id="drawCanvas" width="280" height="280" aria-label="Handwritten digit drawing canvas"></canvas></div>
+        <div class="canvas-actions">
+          <button id="clearBtn" type="button" class="btn">Clear</button>
+          <button id="predictBtn" type="button" class="btn btn-primary">Predict</button>
+        </div>
+        <p class="helper-note">Use mouse, trackpad, or touch. Drawings are processed in memory and never stored.</p>
+      </section>
+
+      <div>
+        <section class="panel" aria-label="Prediction result">
+          <div class="panel-title"><span>Classification Output</span><span class="mono">10 Classes</span></div>
+          <div class="prediction-grid">
+            <div>
+              <div id="predictedDigit" class="predicted-digit mono">-</div>
+              <p id="confidenceText" class="status-line">Draw a digit between 0 and 9, then click Predict.</p>
+            </div>
+            <div class="tensor-box">
+              <img id="tensorPreview" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABwAAAAcCAAAAABXZoBIAAAAFklEQVR4nGNgGAWjYBSMglEwCkYPAAADQAABkX3M8QAAAABJRU5ErkJggg==" alt="Preprocessed 28 by 28 grayscale MNIST tensor fed into the CNN" width="84" height="84">
+              <span class="tensor-caption mono">28x28 CNN Input</span>
+            </div>
+          </div>
+          <div class="runtime-meta mono">
+            <span id="runtimeEngine">Runtime: FastAPI + TensorFlow</span>
+            <span id="runtimeLatency">Inference: -</span>
+          </div>
+        </section>
+
+        <section class="panel" aria-label="Top 3 probabilities">
+          <div class="panel-title"><span>Top 3 Class Probabilities</span><span class="mono">Softmax</span></div>
+          <div id="top3List" class="top3-list"><p class="helper-note">No prediction run yet.</p></div>
+        </section>
+      </div>
+    </div>
+
+    <section class="panel viewport-3d-panel" aria-label="Interactive 3D CNN and Voxel visualization">
+      <div class="panel-title"><span>Live 3D Network &amp; Tensor Viewport</span><span class="mono">Real-Time 3D</span></div>
+      <div class="viewport-3d-wrap">
+        <canvas id="scene3dCanvas" data-default-mode="cnn" aria-label="Animated 3D view of CNN layers and extruded 28x28 digit tensor"></canvas>
+      </div>
+      <div class="viewport-controls">
+        <div class="viewport-btn-group">
+          <button id="modeCnnBtn" type="button" class="btn btn-sm btn-primary">3D CNN Layers</button>
+          <button id="modeVoxelBtn" type="button" class="btn btn-sm">3D Digit Voxel</button>
+          <button id="pause3dBtn" type="button" class="btn btn-sm">Pause 3D</button>
+        </div>
+        <span class="viewport-caption">Switch to 3D Digit Voxel after predicting to inspect your drawn numeral extruded in 3D.</span>
+      </div>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>Digit Vision by Debargha Mondal. MIT License.</span>
+      <nav class="footer-links" aria-label="Footer navigation">
+        <a href="/">Classifier</a>
+        <a href="/model">Model Specs</a>
+        <a href="/contact">Contact</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms</a>
+        <a href="https://github.com/debarghamondal01-lab/digit-vision" rel="noopener noreferrer" target="_blank">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+  <script src="/assets/scene3d.js" defer></script>
+  <script src="/assets/script.js" defer></script>
+  <script src="/assets/bg3d.js" defer></script>
+</body>
+</html>

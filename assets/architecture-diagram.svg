@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 220" width="920" height="220">
+  <rect width="920" height="220" fill="#121721" rx="4"/>
+  <g font-family="Consolas, monospace" text-anchor="middle">
+    <rect x="20" y="55" width="110" height="110" rx="4" fill="#181f2c" stroke="#384661" stroke-width="1.5"/>
+    <text x="75" y="102" fill="#e6ebf2" font-size="13" font-weight="700">Input</text>
+    <text x="75" y="124" fill="#93a1b7" font-size="12">28x28x1</text>
+    <line x1="130" y1="110" x2="155" y2="110" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="155" y="45" width="130" height="130" rx="4" fill="#181f2c" stroke="#3b82f6" stroke-width="1.5"/>
+    <text x="220" y="94" fill="#e6ebf2" font-size="13" font-weight="700">Conv2D + Pool</text>
+    <text x="220" y="116" fill="#93a1b7" font-size="11">32 filters, 3x3</text>
+    <text x="220" y="136" fill="#93a1b7" font-size="11">Out: 13x13x32</text>
+    <line x1="285" y1="110" x2="310" y2="110" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="310" y="45" width="130" height="130" rx="4" fill="#181f2c" stroke="#3b82f6" stroke-width="1.5"/>
+    <text x="375" y="94" fill="#e6ebf2" font-size="13" font-weight="700">Conv2D + Pool</text>
+    <text x="375" y="116" fill="#93a1b7" font-size="11">64 filters, 3x3</text>
+    <text x="375" y="136" fill="#93a1b7" font-size="11">Out: 5x5x64</text>
+    <line x1="440" y1="110" x2="465" y2="110" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="465" y="55" width="110" height="110" rx="4" fill="#181f2c" stroke="#384661" stroke-width="1.5"/>
+    <text x="520" y="102" fill="#e6ebf2" font-size="13" font-weight="700">Flatten</text>
+    <text x="520" y="124" fill="#93a1b7" font-size="12">1,600 units</text>
+    <line x1="575" y1="110" x2="600" y2="110" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="600" y="45" width="140" height="130" rx="4" fill="#181f2c" stroke="#384661" stroke-width="1.5"/>
+    <text x="670" y="94" fill="#e6ebf2" font-size="13" font-weight="700">Dense + Dropout</text>
+    <text x="670" y="116" fill="#93a1b7" font-size="11">128 units, ReLU</text>
+    <text x="670" y="136" fill="#93a1b7" font-size="11">Dropout 0.5</text>
+    <line x1="740" y1="110" x2="765" y2="110" stroke="#3b82f6" stroke-width="2"/>
+    <rect x="765" y="55" width="135" height="110" rx="4" fill="#181f2c" stroke="#10b981" stroke-width="1.5"/>
+    <text x="832" y="98" fill="#e6ebf2" font-size="13" font-weight="700">Dense Softmax</text>
+    <text x="832" y="120" fill="#10b981" font-size="12">10 classes (0-9)</text>
+  </g>
+</svg>

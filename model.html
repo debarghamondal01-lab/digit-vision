@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CNN Architecture & MNIST Pipeline | Digit Vision</title>
+  <meta name="description" content="Technical breakdown of the Digit Vision Convolutional Neural Network layers, 225,034 parameters, and 28x28 MNIST preprocessing steps.">
+  <meta name="robots" content="index, follow">
+  <link rel="canonical" href="https://digit-vision.example.com/model">
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Digit Vision">
+  <meta property="og:title" content="CNN Architecture & MNIST Pipeline | Digit Vision">
+  <meta property="og:description" content="Technical breakdown of the Digit Vision Convolutional Neural Network layers, 225,034 parameters, and 28x28 MNIST preprocessing steps.">
+  <meta property="og:url" content="https://digit-vision.example.com/model">
+  <meta property="og:image" content="https://digit-vision.example.com/assets/og-preview.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Digit Vision handwritten digit classifier interface and MNIST CNN metrics">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="CNN Architecture & MNIST Pipeline | Digit Vision">
+  <meta name="twitter:description" content="Technical breakdown of the Digit Vision Convolutional Neural Network layers, 225,034 parameters, and 28x28 MNIST preprocessing steps.">
+  <meta name="twitter:image" content="https://digit-vision.example.com/assets/og-preview.png">
+  <link rel="stylesheet" href="/assets/style.css">
+  <script src="/assets/site.js"></script>
+  <script src="/assets/analytics.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <a href="/" class="brand">
+        <img src="/assets/favicon.svg" alt="Digit Vision geometric mark" class="brand-mark" width="24" height="24">
+        <span>Digit Vision</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="/">Classifier</a>
+        <a href="/model" aria-current="page">Model Specs</a>
+        <a href="/contact">Contact</a>
+        <button id="themeToggle" type="button" class="btn btn-sm" aria-label="Toggle color theme"><span class="theme-label">Light Mode</span></button>
+      </nav>
+    </div>
+  </header>
+  <main class="page-main">
+    <section class="page-intro">
+      <h1>CNN Architecture and Preprocessing Pipeline</h1>
+      <p>Exact layer breakdown, parameter counts, and image normalization pipeline used by Digit Vision. Test the live model on the <a href="/">Classifier page</a>.</p>
+    </section>
+
+    <section class="panel" aria-label="3D network topology">
+      <div class="panel-title"><span>3D Layer Topology</span><span class="mono">6 Stages</span></div>
+      <div class="viewport-3d-wrap">
+        <canvas id="scene3dCanvas" data-default-mode="cnn" aria-label="Rotating 3D wireframe of the Digit Vision CNN layer stack"></canvas>
+      </div>
+      <div class="viewport-controls">
+        <div class="viewport-btn-group">
+          <button id="pause3dBtn" type="button" class="btn btn-sm">Pause 3D</button>
+        </div>
+        <span class="viewport-caption">Input (28x28) through Conv2D(32), Conv2D(64), Flatten(1600), Dense(128), and Softmax(10).</span>
+      </div>
+    </section>
+
+    <article class="panel prose">
+      <h2>Network Architecture</h2>
+      <figure class="diagram-figure">
+        <img src="/assets/architecture-diagram.svg" alt="Diagram of the Digit Vision CNN layers from 28x28x1 input through two Conv2D and MaxPooling blocks, Flatten, Dense 128, Dropout 0.5, and 10-class Softmax output" width="920" height="220">
+        <figcaption>Sequential CNN topology trained on 70,000 MNIST samples using TensorFlow 2.21.</figcaption>
+      </figure>
+      <table class="data-table">
+        <thead><tr><th>Layer</th><th>Configuration</th><th>Output Shape</th><th>Parameters</th></tr></thead>
+        <tbody>
+          <tr><td class="mono">Conv2D (1)</td><td>32 filters, 3x3 kernel, valid padding, ReLU</td><td class="mono">26 x 26 x 32</td><td class="mono">320</td></tr>
+          <tr><td class="mono">MaxPooling2D (1)</td><td>2x2 pool window, stride 2</td><td class="mono">13 x 13 x 32</td><td class="mono">0</td></tr>
+          <tr><td class="mono">Conv2D (2)</td><td>64 filters, 3x3 kernel, valid padding, ReLU</td><td class="mono">11 x 11 x 64</td><td class="mono">18,496</td></tr>
+          <tr><td class="mono">MaxPooling2D (2)</td><td>2x2 pool window, stride 2</td><td class="mono">5 x 5 x 64</td><td class="mono">0</td></tr>
+          <tr><td class="mono">Flatten</td><td>Row-major NHWC vector</td><td class="mono">1,600</td><td class="mono">0</td></tr>
+          <tr><td class="mono">Dense (1)</td><td>128 units, ReLU activation</td><td class="mono">128</td><td class="mono">204,928</td></tr>
+          <tr><td class="mono">Dropout</td><td>Rate 0.5 (training only)</td><td class="mono">128</td><td class="mono">0</td></tr>
+          <tr><td class="mono">Dense (Output)</td><td>10 units, Softmax activation</td><td class="mono">10</td><td class="mono">1,290</td></tr>
+        </tbody>
+      </table>
+      <h2>MNIST Preprocessing Steps</h2>
+      <ol>
+        <li>Convert the 280x280 canvas drawing to grayscale and invert intensity so the digit is white on black.</li>
+        <li>Threshold pixels above 40 to locate the tight bounding box around the drawn numeral.</li>
+        <li>Crop to the bounding box and scale the longest side to 20 pixels while preserving aspect ratio.</li>
+        <li>Center-pad the scaled digit onto a 28x28 black frame to match MNIST spatial centering.</li>
+        <li>Divide pixel values by 255.0 to normalize inputs into [0.0, 1.0] Float32 range.</li>
+      </ol>
+      <p>Questions or feedback on the architecture? Use the <a href="/contact">Contact page</a>.</p>
+    </article>
+  </main>
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <span>Digit Vision by Debargha Mondal. MIT License.</span>
+      <nav class="footer-links" aria-label="Footer navigation">
+        <a href="/">Classifier</a>
+        <a href="/model">Model Specs</a>
+        <a href="/contact">Contact</a>
+        <a href="/privacy">Privacy Policy</a>
+        <a href="/terms">Terms</a>
+        <a href="https://github.com/debarghamondal01-lab/digit-vision" rel="noopener noreferrer" target="_blank">GitHub</a>
+      </nav>
+    </div>
+  </footer>
+  <script src="/assets/scene3d.js" defer></script>
+  <script src="/assets/bg3d.js" defer></script>
+</body>
+</html>
