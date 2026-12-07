@@ -1,11 +1,16 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "cleanUrls": true,
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "assets/cnn_weights.json"
+    }
+  },
   "rewrites": [
     { "source": "/", "destination": "/index.html" },
-    { "source": "/predict", "destination": "/api/index.py" },
-    { "source": "/health", "destination": "/api/index.py" },
-    { "source": "/api/(.*)", "destination": "/api/index.py" },
+    { "source": "/predict", "destination": "/api" },
+    { "source": "/health", "destination": "/api" },
+    { "source": "/api/(.*)", "destination": "/api" },
     { "source": "/model", "destination": "/model.html" },
     { "source": "/contact", "destination": "/contact.html" },
     { "source": "/thank-you", "destination": "/thank-you.html" },

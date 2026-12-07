@@ -13,7 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, Field
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEIGHTS_PATH = os.path.join(BASE_DIR, "assets", "cnn_weights.json")
@@ -25,8 +25,9 @@ ALLOWED_ORIGINS = [
 ]
 
 RATE_LIMIT_WINDOW_SEC = 60
-RATE_LIMIT_MAX_REQUESTS = 60
+RATE_LIMIT_MAX_REQUESTS = 80
 RATE_BUCKETS: Dict[str, deque] = defaultdict(deque)
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _decode_weights() -> List[dict]:
@@ -40,38 +41,70 @@ def _decode_weights() -> List[dict]:
         for w in item.get("weights", []):
             buf = base64.b64decode(w["data"])
             arrs.append(np.frombuffer(buf, dtype=np.float32).reshape(w["shape"]).copy())
-        decoded.append({"class_name": item["class_name"], "weights": arrs})
+        decoded.append({
+            "class_name": item["class_name"],
+            "config": item.get("config", {}),
+            "weights": arrs,
+        })
     return decoded
 
 
-def _conv2d_valid(x: np.ndarray, kernel: np.ndarray, bias: np.ndarray) -> np.ndarray:
-    n, h, w, c_in = x.shape
+def _apply_activation(x: np.ndarray, name: Optional[str]) -> np.ndarray:
+    if name == "relu":
+        return np.maximum(0.0, x)
+    if name == "softmax":
+        shifted = x - np.max(x, axis=-1, keepdims=True)
+        exps = np.exp(shifted)
+        return exps / np.sum(exps, axis=-1, keepdims=True)
+    if name == "sigmoid":
+        return 1.0 / (1.0 + np.exp(-x))
+    if name == "tanh":
+        return np.tanh(x)
+    return x
+
+
+def _conv2d(x: np.ndarray, kernel: np.ndarray, bias: np.ndarray, cfg: dict) -> np.ndarray:
+    n, h, w, _ = x.shape
     kh, kw, _, c_out = kernel.shape
-    out_h = h - kh + 1
-    out_w = w - kw + 1
+    strides = cfg.get("strides", [1, 1])
+    sh, sw = int(strides[0]), int(strides[1])
+    padding = str(cfg.get("padding", "valid")).lower()
+
+    if padding == "same":
+        out_h = (h + sh - 1) // sh
+        out_w = (w + sw - 1) // sw
+        pad_h = max((out_h - 1) * sh + kh - h, 0)
+        pad_w = max((out_w - 1) * sw + kw - w, 0)
+        pt, pb = pad_h // 2, pad_h - pad_h // 2
+        pl, pr = pad_w // 2, pad_w - pad_w // 2
+        x = np.pad(x, ((0, 0), (pt, pb), (pl, pr), (0, 0)), mode="constant")
+    else:
+        out_h = (h - kh) // sh + 1
+        out_w = (w - kw) // sw + 1
+
     out = np.zeros((n, out_h, out_w, c_out), dtype=np.float32)
     for dy in range(kh):
         for dx in range(kw):
-            patch = x[:, dy : dy + out_h, dx : dx + out_w, :]
-            k_slice = kernel[dy, dx, :, :]
-            out += np.tensordot(patch, k_slice, axes=([-1], [0]))
+            patch = x[:, dy : dy + out_h * sh : sh, dx : dx + out_w * sw : sw, :]
+            out += np.tensordot(patch, kernel[dy, dx, :, :], axes=([-1], [0]))
     out += bias.astype(np.float32)
-    return np.maximum(0.0, out)
+    return _apply_activation(out, cfg.get("activation"))
 
 
-def _maxpool2d(x: np.ndarray, pool_size: int = 2, stride: int = 2) -> np.ndarray:
+def _maxpool2d(x: np.ndarray, cfg: dict) -> np.ndarray:
     n, h, w, c = x.shape
-    out_h = (h - pool_size) // stride + 1
-    out_w = (w - pool_size) // stride + 1
-    trimmed = x[:, : out_h * stride, : out_w * stride, :]
-    reshaped = trimmed.reshape(n, out_h, stride, out_w, stride, c)
-    return reshaped.max(axis=(2, 4))
-
-
-def _softmax(logits: np.ndarray) -> np.ndarray:
-    shifted = logits - np.max(logits, axis=-1, keepdims=True)
-    exps = np.exp(shifted)
-    return exps / np.sum(exps, axis=-1, keepdims=True)
+    pool = cfg.get("pool_size", [2, 2])
+    ph, pw = int(pool[0]), int(pool[1])
+    strides = cfg.get("strides") or pool
+    sh, sw = int(strides[0]), int(strides[1])
+    out_h = (h - ph) // sh + 1
+    out_w = (w - pw) // sw + 1
+    out = np.full((n, out_h, out_w, c), -np.inf, dtype=np.float32)
+    for dy in range(ph):
+        for dx in range(pw):
+            patch = x[:, dy : dy + out_h * sh : sh, dx : dx + out_w * sw : sw, :]
+            out = np.maximum(out, patch)
+    return out
 
 
 def _predict_cnn(tensor_4d: np.ndarray, layers: List[dict]) -> np.ndarray:
@@ -81,24 +114,33 @@ def _predict_cnn(tensor_4d: np.ndarray, layers: List[dict]) -> np.ndarray:
 
     for layer in layers:
         cls = layer["class_name"]
+        cfg = layer.get("config", {})
         w_list = layer["weights"]
         if cls == "Conv2D" and len(w_list) >= 2:
-            cur = _conv2d_valid(cur, w_list[0], w_list[1])
+            cur = _conv2d(cur, w_list[0], w_list[1], cfg)
         elif cls == "MaxPooling2D":
-            cur = _maxpool2d(cur, pool_size=2, stride=2)
+            cur = _maxpool2d(cur, cfg)
+        elif cls == "BatchNormalization" and len(w_list) >= 4:
+            gamma, beta, mean, var = w_list[:4]
+            eps = float(cfg.get("epsilon", 1e-3))
+            cur = gamma * (cur - mean) / np.sqrt(var + eps) + beta
+        elif cls == "Activation":
+            cur = _apply_activation(cur, cfg.get("activation"))
         elif cls == "Flatten":
             cur = cur.reshape(cur.shape[0], -1)
         elif cls == "Dense" and len(w_list) >= 2:
-            if cur.shape[1] != w_list[0].shape[0]:
-                w_mat = np.resize(w_list[0], (cur.shape[1], w_list[0].shape[1])).astype(np.float32)
-            else:
-                w_mat = w_list[0]
-            z = cur @ w_mat + w_list[1]
-            if id(layer) == last_dense_id:
-                cur = _softmax(z)
-            else:
-                cur = np.maximum(0.0, z)
-    return cur[0]
+            if cur.ndim > 2:
+                cur = cur.reshape(cur.shape[0], -1)
+            z = cur @ w_list[0] + w_list[1]
+            act = cfg.get("activation")
+            if not act and id(layer) == last_dense_id:
+                act = "softmax"
+            cur = _apply_activation(z, act)
+
+    probs = cur[0]
+    if probs.min() < 0 or abs(float(probs.sum()) - 1.0) > 1e-2:
+        probs = _apply_activation(probs, "softmax")
+    return probs
 
 
 try:
@@ -125,7 +167,7 @@ class PredictRequest(BaseModel):
 
 class ContactRequest(BaseModel):
     name: str = Field(..., min_length=2, max_length=80)
-    email: EmailStr
+    email: str = Field(..., min_length=5, max_length=120)
     subject: str = Field(..., min_length=2, max_length=120)
     message: str = Field(..., min_length=10, max_length=2000)
     website: Optional[str] = Field(default="", max_length=200)
@@ -218,8 +260,14 @@ async def sitemap_xml():
 
 @app.get("/health")
 @app.get("/api/health")
+@app.get("/api")
 async def health():
-    return {"status": "ok", "model_loaded": bool(LOADED_LAYERS), "error": MODEL_LOAD_ERROR}
+    return {
+        "status": "ok",
+        "model_loaded": bool(LOADED_LAYERS),
+        "layer_count": len(LOADED_LAYERS),
+        "error": MODEL_LOAD_ERROR,
+    }
 
 
 def _preprocess_canvas_data_url(data_url: str):
@@ -271,6 +319,7 @@ def _preprocess_canvas_data_url(data_url: str):
 
 @app.post("/predict")
 @app.post("/api/predict")
+@app.post("/api")
 async def predict(payload: PredictRequest):
     if not LOADED_LAYERS:
         raise HTTPException(status_code=503, detail=f"Model weights unavailable: {MODEL_LOAD_ERROR}")
@@ -305,7 +354,10 @@ async def predict(payload: PredictRequest):
 
 
 @app.post("/api/contact")
+@app.post("/contact")
 async def submit_contact(payload: ContactRequest):
+    if not EMAIL_RE.match(payload.email.strip()):
+        raise HTTPException(status_code=400, detail="Please enter a valid email address.")
     if payload.website and payload.website.strip():
         raise HTTPException(status_code=400, detail="Submission rejected.")
     if payload.elapsed_ms < 2500:
