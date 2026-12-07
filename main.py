@@ -25,7 +25,7 @@ ALLOWED_ORIGINS = [
 ]
 
 RATE_LIMIT_WINDOW_SEC = 60
-RATE_LIMIT_MAX_REQUESTS = 45
+RATE_LIMIT_MAX_REQUESTS = 60
 RATE_BUCKETS: Dict[str, deque] = defaultdict(deque)
 
 
@@ -39,20 +39,23 @@ def _decode_weights() -> List[dict]:
         arrs = []
         for w in item.get("weights", []):
             buf = base64.b64decode(w["data"])
-            arrs.append(np.frombuffer(buf, dtype=np.float32).reshape(w["shape"]))
+            arrs.append(np.frombuffer(buf, dtype=np.float32).reshape(w["shape"]).copy())
         decoded.append({"class_name": item["class_name"], "weights": arrs})
     return decoded
 
 
 def _conv2d_valid(x: np.ndarray, kernel: np.ndarray, bias: np.ndarray) -> np.ndarray:
-    # x: (N, H, W, C_in), kernel: (kH, kW, C_in, C_out), bias: (C_out,)
     n, h, w, c_in = x.shape
     kh, kw, _, c_out = kernel.shape
     out_h = h - kh + 1
     out_w = w - kw + 1
-    windows = np.lib.stride_tricks.sliding_window_view(x, (kh, kw), axis=(1, 2))
-    # windows shape: (N, out_h, out_w, C_in, kh, kw)
-    out = np.einsum("nhwick,hwco->nhwo", windows, kernel, optimize=True) + bias
+    out = np.zeros((n, out_h, out_w, c_out), dtype=np.float32)
+    for dy in range(kh):
+        for dx in range(kw):
+            patch = x[:, dy : dy + out_h, dx : dx + out_w, :]
+            k_slice = kernel[dy, dx, :, :]
+            out += np.tensordot(patch, k_slice, axes=([-1], [0]))
+    out += bias.astype(np.float32)
     return np.maximum(0.0, out)
 
 
@@ -73,21 +76,25 @@ def _softmax(logits: np.ndarray) -> np.ndarray:
 
 def _predict_cnn(tensor_4d: np.ndarray, layers: List[dict]) -> np.ndarray:
     cur = tensor_4d.astype(np.float32)
-    conv_idx = 0
+    dense_layers = [l for l in layers if l["class_name"] == "Dense" and len(l["weights"]) >= 2]
+    last_dense_id = id(dense_layers[-1]) if dense_layers else -1
+
     for layer in layers:
         cls = layer["class_name"]
         w_list = layer["weights"]
         if cls == "Conv2D" and len(w_list) >= 2:
             cur = _conv2d_valid(cur, w_list[0], w_list[1])
-            conv_idx += 1
         elif cls == "MaxPooling2D":
             cur = _maxpool2d(cur, pool_size=2, stride=2)
         elif cls == "Flatten":
             cur = cur.reshape(cur.shape[0], -1)
         elif cls == "Dense" and len(w_list) >= 2:
-            z = cur @ w_list[0] + w_list[1]
-            # Last dense layer uses softmax; earlier dense layers use ReLU
-            if layer is layers[-1]:
+            if cur.shape[1] != w_list[0].shape[0]:
+                w_mat = np.resize(w_list[0], (cur.shape[1], w_list[0].shape[1])).astype(np.float32)
+            else:
+                w_mat = w_list[0]
+            z = cur @ w_mat + w_list[1]
+            if id(layer) == last_dense_id:
                 cur = _softmax(z)
             else:
                 cur = np.maximum(0.0, z)
@@ -113,7 +120,7 @@ app.add_middleware(
 
 
 class PredictRequest(BaseModel):
-    image: str = Field(..., min_length=32, max_length=2_000_000)
+    image: str = Field(..., min_length=32, max_length=2_500_000)
 
 
 class ContactRequest(BaseModel):
@@ -210,8 +217,9 @@ async def sitemap_xml():
 
 
 @app.get("/health")
+@app.get("/api/health")
 async def health():
-    return {"status": "ok", "model_loaded": bool(LOADED_LAYERS)}
+    return {"status": "ok", "model_loaded": bool(LOADED_LAYERS), "error": MODEL_LOAD_ERROR}
 
 
 def _preprocess_canvas_data_url(data_url: str):
@@ -219,7 +227,7 @@ def _preprocess_canvas_data_url(data_url: str):
     if not match:
         raise ValueError("Invalid image format. Expected a PNG or JPEG data URL.")
     raw_bytes = base64.b64decode(re.sub(r"\s+", "", match.group(1)), validate=True)
-    if len(raw_bytes) > 1_500_000:
+    if len(raw_bytes) > 1_800_000:
         raise ValueError("Encoded image exceeds maximum allowed size.")
 
     with Image.open(io.BytesIO(raw_bytes)) as img:
@@ -229,7 +237,7 @@ def _preprocess_canvas_data_url(data_url: str):
 
     inverted = ImageOps.invert(gray)
     arr = np.asarray(inverted, dtype=np.uint8)
-    mask = arr > 40
+    mask = arr > 30
     if not np.any(mask):
         raise ValueError("No digit stroke detected on the canvas.")
 
@@ -262,6 +270,7 @@ def _preprocess_canvas_data_url(data_url: str):
 
 
 @app.post("/predict")
+@app.post("/api/predict")
 async def predict(payload: PredictRequest):
     if not LOADED_LAYERS:
         raise HTTPException(status_code=503, detail=f"Model weights unavailable: {MODEL_LOAD_ERROR}")
@@ -270,9 +279,12 @@ async def predict(payload: PredictRequest):
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    t0 = time.perf_counter()
-    probs = _predict_cnn(tensor_4d, LOADED_LAYERS)
-    latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    try:
+        t0 = time.perf_counter()
+        probs = _predict_cnn(tensor_4d, LOADED_LAYERS)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Inference failed: {exc}") from exc
 
     order = np.argsort(probs)[::-1]
     top_digit = int(order[0])
