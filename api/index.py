@@ -56,6 +56,27 @@ def _has_non_digit_shape(tensor_4d) -> bool:
     if bbox_w >= 10 and top_span <= max(4, int(bbox_w * 0.25)) and bot_span >= max(8, int(bbox_w * 0.70)) and mid_span >= max(7, int(bbox_w * 0.65)):
         return True
 
+# 3. Enclosed upper triangle + two splayed lower legs (catches wide-apex A)
+    # Check if middle band has a continuous crossbar while lower band splits into 2 separate legs
+    mid_r = r_min + int(bbox_h * 0.55)
+    low_r = r_min + int(bbox_h * 0.80)
+    if r_min < mid_r < low_r <= r_max:
+        def count_runs(row_bool):
+            runs, in_run = 0, False
+            for v in row_bool:
+                if v and not in_run:
+                    runs += 1
+                    in_run = True
+                elif not v and in_run:
+                    in_run = False
+            return runs
+
+        mid_runs = count_runs(active[mid_r])
+        low_runs = count_runs(active[low_r])
+        upper_gap_rows = sum(1 for r in range(r_min + 2, mid_r) if count_runs(active[r]) == 2)
+        if mid_runs == 1 and low_runs == 2 and upper_gap_rows >= 2 and bot_span >= max(8, int(bbox_w * 0.65)):
+            return True
+
     return False
 
 def check_digit_input(top_conf_pct: float, top_3: list[dict], tensor_4d=None) -> tuple[bool, str]:
