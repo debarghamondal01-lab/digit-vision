@@ -107,7 +107,7 @@
             const top1Conf = Number(data.confidence);
             const isValid = typeof data.is_valid === "boolean"
                 ? data.is_valid
-                : (top1Conf >= 65.0 && (top1Conf - secondConf) >= 20.0);
+                : (top1Conf >= 75.0 && (top1Conf - secondConf) >= 25.0);
             const invalidMessage = data.validation_message || "Invalid input: please draw digits 0 to 9.";
 
             tensorPreviewEl.src = data.processed_image || BLANK;
