@@ -150,6 +150,16 @@ except Exception as exc:
     LOADED_LAYERS = []
     MODEL_LOAD_ERROR = str(exc)
 
+MIN_CONFIDENCE_PCT = 65.0
+MIN_MARGIN_PCT = 20.0
+
+def check_digit_input(top_conf_pct: float, top_3: list[dict]) -> tuple[bool, str]:
+    second_conf_pct = float(top_3[1]["confidence"]) if len(top_3) > 1 else 0.0
+    margin_pct = float(top_conf_pct) - second_conf_pct
+    if float(top_conf_pct) < MIN_CONFIDENCE_PCT or margin_pct < MIN_MARGIN_PCT:
+        return False, "Invalid input: please draw digits 0 to 9."
+    return True, ""
+
 app = FastAPI(title="Digit Vision API", docs_url=None, redoc_url=None, openapi_url=None)
 
 app.add_middleware(
@@ -343,7 +353,10 @@ async def predict(payload: PredictRequest):
         for idx in order[:3]
     ]
 
+    is_valid_digit, invalid_msg = check_digit_input(top_conf, top_3)
     return {
+        "is_valid": is_valid_digit,
+        "validation_message": invalid_msg,
         "predicted_digit": top_digit,
         "confidence": top_conf,
         "top_3": top_3,

@@ -237,3 +237,12 @@ code, .mono { font-family: "Cascadia Mono", Consolas, Menlo, monospace; }
     height: 100%;
     display: block;
 }
+
+.predicted-digit.is-invalid {
+  color: #e05252;
+}
+
+.invalid-note {
+  color: #e05252;
+  font-weight: 600;
+}
